@@ -1,0 +1,60 @@
+# p-14181-2 : 스프링부트, 인증, 인가
+
+게시글/댓글 REST API(기반 프로젝트 `p-14172-2` 068)에 **인증·인가**를 붙여 나가는 프로젝트입니다.
+현재 **25강까지** 진행한 상태입니다. (로그인 기능은 테스트케이스만 작성된 상태)
+
+- Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc)
+
+## 구현 순서와 핵심 로직
+
+### 1. 회원(Member) 도입
+- 인증·인가를 하려면 먼저 "누가" 요청했는지 알아야 하므로 `Member` 엔티티를 만들었다.
+- 필드: `username`, `password`, `nickname`, `apiKey`
+- 회원이 생성될 때 `apiKey`를 **UUID로 자동 발급**한다.
+- 서버 시작 시 샘플 회원 5명(`system`, `admin`, `user1~3`)을 생성한다.
+
+### 2. 글·댓글에 작성자 연결
+- `Post`, `PostComment`에 `author`(Member)를 `@ManyToOne`으로 추가했다.
+- 응답 DTO에는 꼭 필요한 정보(`authorId`, `authorName`, 댓글은 `postId`)만 담는다. → **최소 공개 원칙**
+
+### 3. 작성자 식별 방식의 발전
+글을 쓸 때 "누가 썼는지"를 서버에 알려주는 방법을 단계적으로 바꿨다.
+
+| 단계 | 방식 | 문제점 |
+|---|---|---|
+| ① | `username`만 전달 | 다른 사람인 척(사칭) 가능 |
+| ② | `username` + `password` 전달 | 매 요청마다 개인정보가 네트워크로 오가고, 앱에도 저장해야 함 |
+| ③ | **`apiKey`만 전달** | 현재 방식 |
+
+- 글 작성 로직: `apiKey`로 회원을 찾는다 → 없으면 `401-1` 예외 → 있으면 그 회원을 작성자로 글을 저장한다.
+- 댓글 작성은 아직 임시로 `user1`을 작성자로 지정한다.
+
+### 4. 회원가입
+- `POST /api/v1/members`로 `username`, `password`, `nickname`을 받아 회원을 만든다.
+- 같은 `username`이 이미 있으면 `409-1` 예외로 막는다.
+- 응답에는 `MemberDto`(id, 생성/수정일, 이름)만 담고, 비밀번호와 apiKey는 노출하지 않는다.
+
+### 5. apiKey를 Authorization 헤더로 전달
+- 처음에는 `apiKey`를 URL 파라미터(`?apiKey=...`)로 보냈지만, 주소에 인증정보가 드러나는 문제가 있다.
+- 이제 `Authorization: Bearer {apiKey}` **헤더**로 보낸다.
+- 서버는 헤더 값에서 `Bearer `를 떼어 내고 apiKey로 회원을 찾는다.
+- 헤더 값의 길이는 30~50자로 검증하고, 헤더가 아예 없으면 `400-1`(`MissingRequestHeaderException`)로 응답한다.
+
+### 6. 로그인 (진행 중)
+- `POST /api/v1/members/login`으로 `username`, `password`를 받아 apiKey를 돌려주는 기능이다.
+- 현재는 테스트케이스만 작성했고, 기능은 아직 구현하지 않았다.
+
+### 7. 오류 응답 통일
+- `ServiceException(resultCode, msg)`을 도입해서, 어디서 예외가 나도 같은 형식으로 응답한다.
+- `GlobalExceptionHandler`가 예외를 받아 `RsData`(`resultCode`, `msg`, `data`)로 변환한다.
+- `resultCode` 앞자리(예: `401`, `400`)를 실제 HTTP 상태 코드로 사용한다.
+- 파라미터 검증 실패(`ConstraintViolationException`)도 `필드-규칙-메시지` 형식으로 통일했다.
+
+## 실행
+
+```bash
+./gradlew bootRun
+```
+
+- Swagger: http://localhost:8080/swagger-ui/index.html
+- H2 콘솔: http://localhost:8080/h2-console (JDBC URL `jdbc:h2:./db_dev`, 사용자 `sa`)
