@@ -5,6 +5,50 @@
 
 - Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc)
 
+## 요청 흐름 한눈에 보기
+
+### 공통 규칙
+- 모든 응답은 `RsData { resultCode, msg, data }` 형식이다.
+- 어디서든 `ServiceException`이 나면 `GlobalExceptionHandler`가 받아서 `RsData`로 바꿔 응답한다.
+- `resultCode`의 앞 3자리(`200`, `401`, `403` …)가 그대로 HTTP 상태 코드가 된다.
+
+### 1. 회원가입 `POST /api/v1/members`
+`ApiV1MemberController.join` → `MemberService.join` (중복 아이디면 `409-1`) → `MemberRepository.save` → `201-1` + `MemberDto`
+
+### 2. 로그인 `POST /api/v1/members/login`
+`ApiV1MemberController.login` → `MemberService.findByUsername` (없으면 `401-1`) → 비밀번호 비교 (다르면 `401-2`) → `200-1` + `MemberDto` + **apiKey**
+
+### 3. 댓글 수정·삭제 `PUT|DELETE /api/v1/posts/{postId}/comments/{id}`
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant Ctrl as ApiV1PostCommentController
+    participant Rq as Rq (@RequestScope)
+    participant MS as MemberService
+    participant PS as PostService
+    participant EH as GlobalExceptionHandler
+
+    C->>Ctrl: 요청 + Authorization: Bearer {apiKey}
+    Ctrl->>Rq: getActor()
+    Rq->>MS: findByApiKey(apiKey)
+    MS-->>Rq: Member
+    Rq-->>Ctrl: actor
+    Ctrl->>PS: findById(postId) → findCommentById(id)
+    PS-->>Ctrl: PostComment
+    Ctrl->>Ctrl: actor.equals(작성자)?
+    Ctrl->>PS: modifyComment / deleteComment
+    Ctrl-->>C: 200-1 RsData
+
+    Note over Rq,EH: 헤더 없음 401-1 / Bearer 아님 401-2 / 키 없음 401-3
+    Note over Ctrl,EH: 작성자 아님 403-1
+    EH-->>C: 실패 시 RsData(resultCode, msg)
+```
+
+### 4. 글 작성·수정·삭제 `/api/v1/posts`
+- 흐름은 댓글과 같다. (인증 → 권한 체크 → `PostService` 처리)
+- 차이점: 아직 `Rq`를 쓰지 않고, 컨트롤러가 `@RequestHeader("Authorization")`에서 apiKey를 직접 꺼내 `MemberService.findByApiKey`를 호출한다.
+
 ## 구현 순서와 핵심 로직
 
 ### 1. 회원(Member) 도입
