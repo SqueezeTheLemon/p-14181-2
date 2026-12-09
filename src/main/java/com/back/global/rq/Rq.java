@@ -6,10 +6,11 @@ import com.back.global.exception.ServiceException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
-import org.springframework.web.context.annotation.RequestScope;
+// import org.springframework.web.context.annotation.RequestScope;
 
 @Component
-@RequestScope
+// @RequestScope :  Rq는 HttpServletRequest (요청당 1개만 존재)를 다룸
+// -> Rq를 요청에 상관없이 1개만 존재하게 하면 HttpServletRequest 객체는 프록시 모드로 작동
 @RequiredArgsConstructor
 public class Rq {
     private final MemberService memberService;
@@ -19,7 +20,7 @@ public class Rq {
         String headerAuthorization = req.getHeader("Authorization");
 
         if(headerAuthorization == null || headerAuthorization.isBlank()) {
-            throw new ServiceException("401-1", "Authorization 헤더가 존재하지 않습니다.");
+            throw new ServiceException("401-1", "로그인 후 이용해주세요.");
         }
 
         if(!headerAuthorization.startsWith("Bearer ")) {
