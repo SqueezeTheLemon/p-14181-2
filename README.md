@@ -1,7 +1,7 @@
 # p-14181-2 : 스프링부트, 인증, 인가
 
 게시글/댓글 REST API(기반 프로젝트 `p-14172-2` 068)에 **인증·인가**를 붙여 나가는 프로젝트입니다.
-현재 **40강까지** 진행한 상태입니다.
+현재 **52강까지** 진행한 상태입니다.
 
 - Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc)
 
@@ -11,16 +11,18 @@
 - 모든 응답은 `RsData { resultCode, msg, data }` 형식이다.
 - 어디서든 `ServiceException`이 나면 `GlobalExceptionHandler`가 받아서 `RsData`로 바꿔 응답한다.
 - `resultCode`의 앞 3자리(`200`, `401`, `403` …)가 그대로 HTTP 상태 코드가 된다.
-- 로그인이 필요한 API는 모두 `Authorization: Bearer {apiKey}` 헤더를 보내야 한다.
+- 로그인이 필요한 API는 apiKey를 둘 중 하나로 보내면 된다.
+  - `Authorization: Bearer {apiKey}` 헤더 (우선)
+  - 헤더가 없으면 로그인 때 받은 `apiKey` **쿠키**
 
 ### 1. 회원가입 `POST /api/v1/members`
 `ApiV1MemberController.join` → `MemberService.join` (중복 아이디면 `409-1`) → `MemberRepository.save` → `201-1` + `MemberDto`
 
 ### 2. 로그인 `POST /api/v1/members/login`
-`ApiV1MemberController.login` → `MemberService.findByUsername` (없으면 `401-1`) → 비밀번호 비교 (다르면 `401-2`) → `200-1` + `MemberDto` + **apiKey**
+`ApiV1MemberController.login` → `MemberService.findByUsername` (없으면 `401-1`) → 비밀번호 비교 (다르면 `401-2`) → `rq.setCookie("apiKey", ...)`로 **apiKey 쿠키 발급** → `200-1` + `MemberDto` + **apiKey**
 
 ### 3. 내 정보 조회 `GET /api/v1/members/me`
-`ApiV1MemberController.me` → `rq.getActor()` (헤더·키 오류면 `401-x`) → `200-1` + `MemberDto`
+`ApiV1MemberController.me` → `rq.getActor()` (헤더 또는 쿠키로 인증, 실패하면 `401-x`) → `200-1` + `MemberDto`
 
 ### 4. 글·댓글 수정·삭제
 - 글: `PUT|DELETE /api/v1/posts/{id}`
@@ -36,7 +38,7 @@ sequenceDiagram
     participant E as Post / PostComment
     participant EH as GlobalExceptionHandler
 
-    C->>Ctrl: 요청 + Authorization: Bearer {apiKey}
+    C->>Ctrl: 요청 + Authorization: Bearer {apiKey} 또는 apiKey 쿠키
     Ctrl->>Rq: getActor()
     Rq->>MS: findByApiKey(apiKey)
     MS-->>Rq: Member
@@ -47,7 +49,7 @@ sequenceDiagram
     Ctrl->>PS: modify / delete
     Ctrl-->>C: 200-1 RsData
 
-    Note over Rq,EH: 헤더 없음 401-1 / Bearer 아님 401-2 / 키 없음 401-3
+    Note over Rq,EH: 헤더·쿠키 둘 다 없음 401-1 / Bearer 아님 401-2 / 키 없음 401-3
     Note over E,EH: 수정 권한 없음 403-1 / 삭제 권한 없음 403-2
     EH-->>C: 실패 시 RsData(resultCode, msg)
 ```
@@ -88,8 +90,8 @@ sequenceDiagram
 ### 6. 로그인 / 내 정보
 - **로그인**: `username`, `password`를 받아 확인한다.
   - 아이디가 없으면 `401-1`, 비밀번호가 틀리면 `401-2`
-  - 성공하면 회원 정보와 함께 **apiKey를 돌려준다.** 클라이언트는 이 값을 저장해 두고 이후 요청의 헤더에 담는다.
-- **내 정보**: `GET /api/v1/members/me`로 헤더의 apiKey에 해당하는 회원 정보를 돌려준다.
+  - 성공하면 회원 정보와 함께 **apiKey를 돌려주고, 같은 값을 `apiKey` 쿠키로도 내려준다.** (10번 참고)
+- **내 정보**: `GET /api/v1/members/me`로 요청자(헤더 또는 쿠키의 apiKey)의 회원 정보를 돌려준다.
 
 ### 7. 인가(권한 체크): 내 글·댓글만 수정·삭제
 - **인증**은 "요청한 사람이 누구인가"를, **인가**는 "그 사람이 이 일을 해도 되는가"를 확인하는 것이다.
@@ -102,10 +104,10 @@ sequenceDiagram
 ### 8. Rq: 컨트롤러의 중복 인증 코드 모으기
 - 컨트롤러마다 "헤더에서 apiKey를 꺼내 회원 찾기" 코드가 반복돼서, 이걸 `Rq` 클래스로 옮겼다.
 - `rq.getActor()` 로직
-  1. `Authorization` 헤더가 없으면 → `401-1` "로그인 후 이용해주세요."
-  2. `Bearer `로 시작하지 않으면 → `401-2`
-  3. apiKey로 회원을 찾지 못하면 → `401-3`
-  4. 찾으면 그 회원을 돌려준다.
+  1. `Authorization` 헤더가 있으면 → `Bearer `로 시작하지 않을 때 `401-2`, 맞으면 뒤의 값을 apiKey로 쓴다.
+  2. 헤더가 없으면 → `apiKey` 쿠키 값을 apiKey로 쓴다.
+  3. 둘 다 없어서 apiKey가 비어 있으면 → `401-1` "로그인 후 이용해주세요."
+  4. apiKey로 회원을 찾지 못하면 → `401-3`, 찾으면 그 회원을 돌려준다.
 - 지금은 회원·글·댓글 컨트롤러 모두 `rq.getActor()` 한 줄로 요청자를 구한다.
 - 빈 스코프
   - 처음에는 `@RequestScope`(요청마다 새 객체)로 만들었다.
@@ -116,6 +118,15 @@ sequenceDiagram
 - `GlobalExceptionHandler`가 예외를 받아 `RsData`(`resultCode`, `msg`, `data`)로 변환한다.
 - `resultCode` 앞자리(예: `401`, `400`)를 실제 HTTP 상태 코드로 사용한다.
 - 파라미터 검증 실패(`ConstraintViolationException`)도 `필드-규칙-메시지` 형식으로 통일했다.
+
+### 10. 쿠키 인증
+- 헤더 방식은 클라이언트가 apiKey를 직접 저장하고 매 요청마다 헤더에 넣어야 한다.
+- 쿠키는 **브라우저가 알아서 저장하고, 요청할 때마다 자동으로 보내준다.**
+- 로그인 성공 시 `rq.setCookie("apiKey", apiKey)`로 쿠키를 내려준다.
+  - `Path=/` → 사이트의 모든 경로 요청에 쿠키가 붙는다.
+  - `HttpOnly` → 자바스크립트로 읽을 수 없어서 XSS로 apiKey를 훔치기 어렵다.
+- `Rq`는 응답 쿠키를 쓰기 위해 `HttpServletResponse`도 주입받는다. (요청과 마찬가지로 프록시)
+- `getActor()`는 **헤더를 먼저** 보고, 없을 때만 쿠키를 본다. → 앱(헤더)과 브라우저(쿠키)를 함께 지원한다.
 
 ## 실행
 
