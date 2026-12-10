@@ -1,9 +1,9 @@
 # p-14181-2 : 스프링부트, 인증, 인가
 
 게시글/댓글 REST API(기반 프로젝트 `p-14172-2` 068)에 **인증·인가**를 붙여 나가는 프로젝트입니다.
-현재 **59강까지** 진행한 상태입니다.
+현재 **75강까지** 진행한 상태입니다.
 
-- Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc)
+- Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc) / jjwt 0.13.0
 
 ## 요청 흐름 한눈에 보기
 
@@ -11,21 +11,22 @@
 - 모든 응답은 `RsData { resultCode, msg, data }` 형식이다.
 - 어디서든 `ServiceException`이 나면 `GlobalExceptionHandler`가 받아서 `RsData`로 바꿔 응답한다.
 - `resultCode`의 앞 3자리(`200`, `401`, `403` …)가 그대로 HTTP 상태 코드가 된다.
-- 로그인이 필요한 API는 apiKey를 둘 중 하나로 보내면 된다.
-  - `Authorization: Bearer {apiKey}` 헤더 (우선)
-  - 헤더가 없으면 로그인 때 받은 `apiKey` **쿠키**
+- 로그인이 필요한 API는 인증정보를 둘 중 하나로 보내면 된다.
+  - `Authorization: Bearer {apiKey} {accessToken}` 헤더 (우선, accessToken은 생략 가능)
+  - 헤더가 없으면 로그인 때 받은 `apiKey`, `accessToken` **쿠키**
+- 서버는 **accessToken(JWT)을 먼저** 확인하고, 없거나 만료·위조됐으면 **apiKey로 대체** 인증한다.
 
 ### 1. 회원가입 `POST /api/v1/members`
 `ApiV1MemberController.join` → `MemberService.join` (중복 아이디면 `409-1`) → `MemberRepository.save` → `201-1` + `MemberDto`
 
 ### 2. 로그인 `POST /api/v1/members/login`
-`ApiV1MemberController.login` → `MemberService.findByUsername` (없으면 `401-1`) → 비밀번호 비교 (다르면 `401-2`) → `rq.setCookie("apiKey", ...)`로 **apiKey 쿠키 발급** → `200-1` + `MemberDto` + **apiKey**
+`ApiV1MemberController.login` → `MemberService.findByUsername` (없으면 `401-1`) → 비밀번호 비교 (다르면 `401-2`) → `MemberService.genAccessToken`으로 **accessToken(JWT) 발급** → `apiKey`, `accessToken` **쿠키 발급** → `200-1` + `MemberDto` + **apiKey** + **accessToken**
 
 ### 3. 내 정보 조회 `GET /api/v1/members/me`
 `ApiV1MemberController.me` → `rq.getActor()` (헤더 또는 쿠키로 인증, 실패하면 `401-x`) → `200-1` + `MemberDto`
 
 ### 4. 로그아웃 `DELETE /api/v1/members/logout`
-`ApiV1MemberController.logout` → `rq.deleteCookie("apiKey")` (빈 값 + `maxAge 0` 쿠키를 내려 브라우저가 지우게 함) → `200-1` "로그아웃 되었습니다."
+`ApiV1MemberController.logout` → `rq.deleteCookie("apiKey")`, `rq.deleteCookie("accessToken")` (빈 값 + `maxAge 0` 쿠키를 내려 브라우저가 지우게 함) → `200-1` "로그아웃 되었습니다."
 
 ### 5. 글·댓글 수정·삭제
 - 글: `PUT|DELETE /api/v1/posts/{id}`
@@ -41,9 +42,13 @@ sequenceDiagram
     participant E as Post / PostComment
     participant EH as GlobalExceptionHandler
 
-    C->>Ctrl: 요청 + Authorization: Bearer {apiKey} 또는 apiKey 쿠키
+    C->>Ctrl: 요청 + Authorization: Bearer {apiKey} {accessToken} 또는 쿠키
     Ctrl->>Rq: getActor()
-    Rq->>MS: findByApiKey(apiKey)
+    alt accessToken 검증 성공
+        Rq->>MS: payload(accessToken) → findById(id)
+    else accessToken 없음·만료·위조
+        Rq->>MS: findByApiKey(apiKey)
+    end
     MS-->>Rq: Member
     Rq-->>Ctrl: actor
     Ctrl->>PS: findById (댓글은 findCommentById까지)
@@ -94,8 +99,8 @@ sequenceDiagram
 ### 6. 로그인 / 내 정보
 - **로그인**: `username`, `password`를 받아 확인한다.
   - 아이디가 없으면 `401-1`, 비밀번호가 틀리면 `401-2`
-  - 성공하면 회원 정보와 함께 **apiKey를 돌려주고, 같은 값을 `apiKey` 쿠키로도 내려준다.** (10번 참고)
-- **내 정보**: `GET /api/v1/members/me`로 요청자(헤더 또는 쿠키의 apiKey)의 회원 정보를 돌려준다.
+  - 성공하면 회원 정보와 함께 **apiKey와 accessToken을 돌려주고, 같은 값을 쿠키로도 내려준다.** (10번, 12번 참고)
+- **내 정보**: `GET /api/v1/members/me`로 요청자(헤더 또는 쿠키의 인증정보)의 회원 정보를 돌려준다.
 
 ### 7. 인가(권한 체크): 내 글·댓글만 수정·삭제
 - **인증**은 "요청한 사람이 누구인가"를, **인가**는 "그 사람이 이 일을 해도 되는가"를 확인하는 것이다.
@@ -108,10 +113,12 @@ sequenceDiagram
 ### 8. Rq: 컨트롤러의 중복 인증 코드 모으기
 - 컨트롤러마다 "헤더에서 apiKey를 꺼내 회원 찾기" 코드가 반복돼서, 이걸 `Rq` 클래스로 옮겼다.
 - `rq.getActor()` 로직
-  1. `Authorization` 헤더가 있으면 → `Bearer `로 시작하지 않을 때 `401-2`, 맞으면 뒤의 값을 apiKey로 쓴다.
-  2. 헤더가 없으면 → `apiKey` 쿠키 값을 apiKey로 쓴다.
-  3. 둘 다 없어서 apiKey가 비어 있으면 → `401-1` "로그인 후 이용해주세요."
-  4. apiKey로 회원을 찾지 못하면 → `401-3`, 찾으면 그 회원을 돌려준다.
+  1. `Authorization` 헤더가 있으면 → `Bearer `로 시작하지 않을 때 `401-2`, 맞으면 `split(" ", 3)`으로 나눠 두 번째 칸은 apiKey, 세 번째 칸(있으면)은 accessToken으로 쓴다.
+  2. 헤더가 없으면 → `apiKey`, `accessToken` 쿠키 값을 쓴다.
+  3. apiKey가 비어 있으면 → `401-1` "로그인 후 이용해주세요."
+  4. accessToken이 있고 검증에 성공하면 → payload의 `id`로 회원을 찾는다.
+  5. accessToken이 없거나 실패하면 → apiKey로 회원을 찾고, 못 찾으면 `401-3`
+- 75강 기준 accessToken 경로도 `findById`로 DB를 조회한다. (임시 코드, 추후 DB 조회 없이 회원 객체를 만들 예정)
 - 지금은 회원·글·댓글 컨트롤러 모두 `rq.getActor()` 한 줄로 요청자를 구한다.
 - 빈 스코프
   - 처음에는 `@RequestScope`(요청마다 새 객체)로 만들었다.
@@ -141,6 +148,25 @@ sequenceDiagram
 - **샘플 회원 apiKey 고정**: `Member.modifyApiKey()`를 추가하고, 운영이 아닐 때만 샘플 회원의 apiKey를 username으로 바꾼다.
 - **Swagger 인증**: `SpringDocConfig`에 `bearerAuth` 보안 스킴을 등록하고, 회원·글·댓글 컨트롤러에 `@SecurityRequirement(name = "bearerAuth")`를 붙였다.
   - Swagger 화면의 **Authorize** 버튼에 apiKey(예: `user1`)를 넣으면 이후 요청에 `Authorization: Bearer ...` 헤더가 자동으로 붙는다.
+
+### 12. JWT accessToken
+- **왜?** apiKey 방식은 요청마다 `findByApiKey`로 DB를 조회해야 한다. JWT는 회원 정보(`id`, `username`)를 토큰 안에 담고 **서버 비밀키로 서명**하므로, 서명만 검증하면 DB 없이도 요청자를 알 수 있다.
+  - 형식: `헤더.페이로드.서명`. 페이로드는 암호화가 아닌 Base64라 **누구나 읽을 수 있으니** 비밀번호 같은 민감 정보는 넣지 않는다.
+- **도구 준비 (64~73강)**
+  - `build.gradle.kts`에 jjwt(`api`, `impl`, `jackson`)를 추가했다.
+  - `Ut.jwt` (`standard/util`, 프로젝트와 무관한 범용 유틸)
+    - `toString(secret, expireSeconds, body)` → 발급 시간·만료 시간을 넣고 서명한 토큰 생성
+    - `isValid(secret, jwt)` → 파싱 중 예외(서명 불일치, 만료)가 나면 `false`
+    - `payload(secret, jwt)` → 검증 성공 시 내용을 `Map`으로, 실패 시 `null`
+  - `AuthTokenService`
+    - `genAccessToken(member)` → `{id, username}`을 담은 토큰 발급
+    - `payload(accessToken)` → 검증 후 `{id, username}` 추출
+  - 비밀키(`custom.jwt.secretKey`)와 만료시간(`custom.accessToken.expirationSeconds`, **20분**)은 `application.yaml`에서 `@Value`로 주입한다.
+  - `MemberService`가 `AuthTokenService`를 감싸서, 컨트롤러와 `Rq`는 `MemberService`만 알면 된다.
+- **발급 (74강)**: 로그인 성공 시 accessToken을 응답과 `accessToken` 쿠키(`Path=/`, `HttpOnly`)로 내려주고, 로그아웃 때 함께 지운다.
+- **사용 (75강)**: `Rq.getActor()`가 accessToken을 먼저 쓰고, 실패하면 apiKey로 대체한다. (8번 참고)
+  - accessToken은 짧게(20분) 살아서 탈취돼도 피해가 적다. 만료되면 apiKey가 **예비 인증 수단** 역할을 한다.
+- 테스트: `AuthTokenServiceTest`에서 jjwt 직접 사용(`t2`) → `Ut.jwt`(`t3`) → `AuthTokenService`(`t4`) 순서로 검증한다.
 
 ## 실행
 
