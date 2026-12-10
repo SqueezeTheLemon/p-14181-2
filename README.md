@@ -1,7 +1,7 @@
 # p-14181-2 : 스프링부트, 인증, 인가
 
 게시글/댓글 REST API(기반 프로젝트 `p-14172-2` 068)에 **인증·인가**를 붙여 나가는 프로젝트입니다.
-현재 **52강까지** 진행한 상태입니다.
+현재 **59강까지** 진행한 상태입니다.
 
 - Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc)
 
@@ -24,7 +24,10 @@
 ### 3. 내 정보 조회 `GET /api/v1/members/me`
 `ApiV1MemberController.me` → `rq.getActor()` (헤더 또는 쿠키로 인증, 실패하면 `401-x`) → `200-1` + `MemberDto`
 
-### 4. 글·댓글 수정·삭제
+### 4. 로그아웃 `DELETE /api/v1/members/logout`
+`ApiV1MemberController.logout` → `rq.deleteCookie("apiKey")` (빈 값 + `maxAge 0` 쿠키를 내려 브라우저가 지우게 함) → `200-1` "로그아웃 되었습니다."
+
+### 5. 글·댓글 수정·삭제
 - 글: `PUT|DELETE /api/v1/posts/{id}`
 - 댓글: `PUT|DELETE /api/v1/posts/{postId}/comments/{id}`
 
@@ -63,6 +66,7 @@ sequenceDiagram
 - 필드: `username`, `password`, `nickname`, `apiKey`
 - 회원이 생성될 때 `apiKey`를 **UUID로 자동 발급**한다.
 - 서버 시작 시 샘플 회원 5명(`system`, `admin`, `user1~3`)을 생성한다.
+  - 운영(`prod`)이 아니면 샘플 회원의 apiKey를 **username과 같게** 바꾼다. (예: `Bearer user1`) → 테스트할 때 UUID를 찾아볼 필요가 없다. (11번 참고)
 
 ### 2. 글·댓글에 작성자 연결
 - `Post`, `PostComment`에 `author`(Member)를 `@ManyToOne`으로 추가했다.
@@ -127,6 +131,16 @@ sequenceDiagram
   - `HttpOnly` → 자바스크립트로 읽을 수 없어서 XSS로 apiKey를 훔치기 어렵다.
 - `Rq`는 응답 쿠키를 쓰기 위해 `HttpServletResponse`도 주입받는다. (요청과 마찬가지로 프록시)
 - `getActor()`는 **헤더를 먼저** 보고, 없을 때만 쿠키를 본다. → 앱(헤더)과 브라우저(쿠키)를 함께 지원한다.
+- **로그아웃**은 서버가 쿠키를 직접 지울 수 없으므로, 같은 이름·경로의 쿠키를 **빈 값 + `maxAge 0`**으로 다시 내려서 브라우저가 지우게 한다.
+  - `setCookie(name, value)`는 값이 비어 있으면 자동으로 `maxAge 0`(삭제)으로 만든다.
+  - `deleteCookie(name)`는 `setCookie(name, null)`을 부르기만 한다. → 쿠키 생성 로직이 한 곳에만 있다.
+
+### 11. 개발 편의 기능
+- **AppConfig**: 현재 실행 프로필(`dev`, `test`, `prod`)을 어디서든 `AppConfig.isNotProd()`처럼 `static` 메서드로 확인할 수 있게 했다.
+  - 스프링이 `Environment`를 주입할 때 `static` 필드에 저장해 둔다.
+- **샘플 회원 apiKey 고정**: `Member.modifyApiKey()`를 추가하고, 운영이 아닐 때만 샘플 회원의 apiKey를 username으로 바꾼다.
+- **Swagger 인증**: `SpringDocConfig`에 `bearerAuth` 보안 스킴을 등록하고, 회원·글·댓글 컨트롤러에 `@SecurityRequirement(name = "bearerAuth")`를 붙였다.
+  - Swagger 화면의 **Authorize** 버튼에 apiKey(예: `user1`)를 넣으면 이후 요청에 `Authorization: Bearer ...` 헤더가 자동으로 붙는다.
 
 ## 실행
 
