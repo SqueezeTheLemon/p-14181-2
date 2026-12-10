@@ -9,8 +9,6 @@ import com.back.global.rq.Rq;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
-import jakarta.servlet.http.Cookie;
-import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
@@ -111,6 +109,15 @@ public class ApiV1MemberController {
                 "200-1",
                 "%s님의 정보입니다.".formatted(actor.getName()),
                 new MemberDto(actor)
+        );
+    }
+
+    @DeleteMapping("/logout")
+    public RsData<MemberDto> logout() {
+        rq.deleteCookie("apiKey");
+
+        return new RsData<>(
+                "200-1", "로그아웃 되었습니다."
         );
     }
 }
