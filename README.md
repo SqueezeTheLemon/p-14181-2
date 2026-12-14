@@ -1,9 +1,9 @@
 # p-14181-2 : 스프링부트, 인증, 인가
 
 게시글/댓글 REST API(기반 프로젝트 `p-14172-2` 068)에 **인증·인가**를 붙여 나가는 프로젝트입니다.
-현재 **94강까지** 진행한 상태입니다.
+현재 **105강까지** 진행한 상태입니다.
 
-- Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc) / jjwt 0.13.0
+- Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc) / jjwt 0.13.0 / Spring Security
 
 ## 요청 흐름 한눈에 보기
 
@@ -22,7 +22,7 @@
 `ApiV1MemberController.join` → `MemberService.join` (중복 아이디면 `409-1`) → `MemberRepository.save` → `201-1` + `MemberDto`
 
 ### 2. 로그인 `POST /api/v1/members/login`
-`ApiV1MemberController.login` → `MemberService.findByUsername` (없으면 `401-1`) → 비밀번호 비교 (다르면 `401-2`) → `MemberService.genAccessToken`으로 **accessToken(JWT) 발급** → `apiKey`, `accessToken` **쿠키 발급** → `200-1` + `MemberDto` + **apiKey** + **accessToken**
+`ApiV1MemberController.login` → `MemberService.findByUsername` (없으면 `401-1`) → `MemberService.checkPassword`로 **BCrypt 비교** (다르면 `401-1`) → `MemberService.genAccessToken`으로 **accessToken(JWT) 발급** → `apiKey`, `accessToken` **쿠키 발급** → `200-1` + `MemberDto` + **apiKey** + **accessToken**
 
 ### 3. 내 정보 조회 `GET /api/v1/members/me`
 `ApiV1MemberController.me` → `rq.getActor()` (헤더 또는 쿠키로 인증, 실패하면 `401-x`) → `MemberService.findById(actor.getId())`로 **DB에서 다시 조회** → `MemberWithUsernameDto` (RsData로 감싸지 않음)
@@ -105,6 +105,7 @@ sequenceDiagram
 ### 4. 회원가입
 - `POST /api/v1/members`로 `username`, `password`, `nickname`을 받아 회원을 만든다.
 - 같은 `username`이 이미 있으면 `409-1` 예외로 막는다.
+- 비밀번호는 **BCrypt로 암호화**해서 저장한다. (15번 참고)
 - 응답에는 `MemberDto`(id, 생성/수정일, 이름)만 담고, 비밀번호와 apiKey는 노출하지 않는다.
 
 ### 5. apiKey를 Authorization 헤더로 전달
@@ -114,7 +115,7 @@ sequenceDiagram
 
 ### 6. 로그인 / 내 정보
 - **로그인**: `username`, `password`를 받아 확인한다.
-  - 아이디가 없으면 `401-1`, 비밀번호가 틀리면 `401-2`
+  - 아이디가 없으면 `401-1`, 비밀번호가 틀려도 `401-1` (104강부터 `checkPassword`가 던짐)
   - 성공하면 회원 정보와 함께 **apiKey와 accessToken을 돌려주고, 같은 값을 쿠키로도 내려준다.** (10번, 12번 참고)
 - **내 정보**: `GET /api/v1/members/me`로 요청자(헤더 또는 쿠키의 인증정보)의 회원 정보를 `MemberWithUsernameDto`로 돌려준다. (14번 참고)
 
@@ -215,6 +216,23 @@ sequenceDiagram
   - `ApiV1AdmMemberControllerTest`: admin이면 다건(`t1`)·단건(`t2`) 조회 성공, user1이면 `403-1`(`t3`, `t4`)
   - `ApiV1AdmPostControllerTest`: admin으로 `count` 조회(`t1`)
 
+### 15. Spring Security 도입 (96~105강)
+- **의존성 (96강)**: `spring-boot-starter-security`(+ 테스트용 `-security-test`). 추가만 하면 기본으로 **모든 요청에 로그인을 요구**한다.
+- **SecurityConfig (97강)**: `SecurityFilterChain` 빈으로 기본 설정을 덮어쓴다.
+  - 지금은 `/**`를 모두 `permitAll()`로 열어 두고, 인증은 아직 `Rq`가 한다. (시큐리티는 틀만 먼저 깔아 둔 단계)
+  - `frameOptions(sameOrigin)` → H2 콘솔이 iframe으로 그려지도록 허용
+  - `csrf(disable)` → 세션·폼 기반이 아닌 REST API라서 끈다. (켜 두면 POST/PUT/DELETE가 403)
+- **비밀번호 암호화 (104강)**
+  - `PasswordEncoder` 빈으로 `BCryptPasswordEncoder`를 등록했다.
+  - 회원가입: `passwordEncoder.encode(password)`로 암호화해서 저장한다.
+  - 로그인: `MemberService.checkPassword()`가 `passwordEncoder.matches(평문, 해시)`로 비교한다.
+  - BCrypt는 솔트 때문에 같은 비밀번호도 매번 다른 해시가 나오므로 `equals`가 아니라 **`matches`로 비교**해야 한다. 해시는 되돌릴 수 없다(단방향).
+- **CustomAuthenticationFilter (105강)**
+  - `OncePerRequestFilter`를 상속한 필터. 요청당 한 번 실행되고, 지금은 요청 URI를 debug 로그로 찍고 다음으로 넘기기만 한다.
+  - `addFilterBefore(..., UsernamePasswordAuthenticationFilter.class)`로 시큐리티 기본 로그인 필터 **앞에** 등록했다.
+  - 앞으로 `Rq.getActor()`가 하던 인증(apiKey, accessToken 읽기)을 이 필터로 옮길 예정이다.
+  - `logging.level.com.back: DEBUG`로 우리 패키지의 debug 로그를 출력한다.
+
 ## 실행
 
 ```bash
@@ -223,3 +241,4 @@ sequenceDiagram
 
 - Swagger: http://localhost:8080/swagger-ui/index.html
 - H2 콘솔: http://localhost:8080/h2-console (JDBC URL `jdbc:h2:./db_dev`, 사용자 `sa`)
+- 104강 이전에 만든 `db_dev`에는 암호화되지 않은 비밀번호가 남아 있어 로그인이 실패한다. 서버를 끄고 `db_dev.mv.db`를 지운 뒤 다시 실행하면 샘플 회원이 새로 만들어진다.
