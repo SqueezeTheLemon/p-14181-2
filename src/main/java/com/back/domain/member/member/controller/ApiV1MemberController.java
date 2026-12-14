@@ -110,7 +110,7 @@ public class ApiV1MemberController {
     @GetMapping("/me")
     @Transactional(readOnly = true)
     public RsData<MemberDto> me() {
-        Member actor = rq.getActor();
+        Member actor = memberService.findById(rq.getActor().getId()).get();
 
         return new RsData<>(
                 "200-1",

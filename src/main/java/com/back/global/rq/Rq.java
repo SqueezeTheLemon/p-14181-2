@@ -44,13 +44,20 @@ public class Rq {
 
         Member member = null;
 
-        if (!accessToken.isBlank()) {
+        boolean isAccessTokenExists = !accessToken.isBlank();
+        boolean isAccessTokenValid = false;
+
+
+        if (isAccessTokenExists) {
             Map<String, Object> payload = memberService.payload(accessToken);
 
             if (payload != null) {
                 int id = (int) payload.get("id");
-                member = memberService.findById(id) // 임시코드, 추후 DB 조회 없이 회원객체 생성할 예정
-                        .orElse(null);
+                String username = (String) payload.get("username");
+                String name = (String) payload.get("name");
+
+                member = new Member(id, username, name);
+                isAccessTokenValid = true;
             }
         }
 
@@ -58,6 +65,13 @@ public class Rq {
             member = memberService
                     .findByApiKey(apiKey)
                     .orElseThrow(() -> new ServiceException("401-3" , "API 키가 유효하지 않습니다."));
+        }
+
+        if (isAccessTokenExists && !isAccessTokenValid) {
+            String actorAccessToken = memberService.genAccessToken(member);
+
+            setCookie("accessToken", actorAccessToken);
+            setHeader("Authorization", actorAccessToken);
         }
 
         return member;
@@ -68,6 +82,16 @@ public class Rq {
                 .ofNullable(req.getHeader(name))
                 .filter(headerValue -> !headerValue.isBlank())
                 .orElse(defaultValue);
+    }
+
+    private void setHeader(String name, String value) {
+        if (value == null) value = "";
+
+        if (value.isBlank()) {
+            req.removeAttribute(name);
+        } else {
+            resp.setHeader(name, value);
+        }
     }
 
 
