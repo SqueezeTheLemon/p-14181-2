@@ -1,7 +1,7 @@
 # p-14181-2 : 스프링부트, 인증, 인가
 
 게시글/댓글 REST API(기반 프로젝트 `p-14172-2` 068)에 **인증·인가**를 붙여 나가는 프로젝트입니다.
-현재 **105강까지** 진행한 상태입니다.
+현재 **112강까지** 진행한 상태입니다.
 
 - Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc) / jjwt 0.13.0 / Spring Security
 
@@ -10,6 +10,7 @@
 ### 공통 규칙
 - 모든 응답은 `RsData { resultCode, msg, data }` 형식이다.
 - 어디서든 `ServiceException`이 나면 `GlobalExceptionHandler`가 받아서 `RsData`로 바꿔 응답한다.
+  - 단, 컨트롤러보다 앞에서 도는 `CustomAuthenticationFilter`의 예외는 필터가 직접 JSON(`resultCode`, `msg`)으로 응답한다. (16번 참고)
 - `resultCode`의 앞 3자리(`200`, `401`, `403` …)가 그대로 HTTP 상태 코드가 된다.
 - 로그인이 필요한 API는 인증정보를 둘 중 하나로 보내면 된다.
   - `Authorization: Bearer {apiKey} {accessToken}` 헤더 (우선, accessToken은 생략 가능)
@@ -223,15 +224,29 @@ sequenceDiagram
   - `frameOptions(sameOrigin)` → H2 콘솔이 iframe으로 그려지도록 허용
   - `csrf(disable)` → 세션·폼 기반이 아닌 REST API라서 끈다. (켜 두면 POST/PUT/DELETE가 403)
 - **비밀번호 암호화 (104강)**
-  - `PasswordEncoder` 빈으로 `BCryptPasswordEncoder`를 등록했다.
+  - `PasswordEncoder` 빈으로 `BCryptPasswordEncoder`를 등록했다. (108-2강에서 `SecurityConfig` → `AppConfig`로 이동, 16번 참고)
   - 회원가입: `passwordEncoder.encode(password)`로 암호화해서 저장한다.
   - 로그인: `MemberService.checkPassword()`가 `passwordEncoder.matches(평문, 해시)`로 비교한다.
   - BCrypt는 솔트 때문에 같은 비밀번호도 매번 다른 해시가 나오므로 `equals`가 아니라 **`matches`로 비교**해야 한다. 해시는 되돌릴 수 없다(단방향).
 - **CustomAuthenticationFilter (105강)**
   - `OncePerRequestFilter`를 상속한 필터. 요청당 한 번 실행되고, 지금은 요청 URI를 debug 로그로 찍고 다음으로 넘기기만 한다.
   - `addFilterBefore(..., UsernamePasswordAuthenticationFilter.class)`로 시큐리티 기본 로그인 필터 **앞에** 등록했다.
-  - 앞으로 `Rq.getActor()`가 하던 인증(apiKey, accessToken 읽기)을 이 필터로 옮길 예정이다.
+  - 107강부터 `Rq.getActor()`가 하던 인증(apiKey, accessToken 읽기)을 이 필터로 옮겼다. (16번 참고)
   - `logging.level.com.back: DEBUG`로 우리 패키지의 debug 로그를 출력한다.
+
+### 16. 인증 필터로 인증 옮기기 (107~112강)
+- `Rq.getActor()`에 있던 인증 로직을 `CustomAuthenticationFilter.work()`로 **그대로 옮겼다.** 요청이 컨트롤러에 닿기 전에 필터에서 인증이 끝난다.
+  1. `/api/`로 시작하지 않는 요청(Swagger, H2 콘솔 등)은 그냥 통과
+  2. 로그인·로그아웃·회원가입처럼 인증이 필요 없는 API도 통과
+  3. 헤더(`Bearer {apiKey} {accessToken}`) 또는 쿠키에서 apiKey와 accessToken을 읽는다. Bearer 형식이 아니면 `401-2`
+  4. 둘 다 없으면 **그냥 통과** (비로그인 요청. 로그인이 꼭 필요한 API는 나중에 인가 단계에서 막는다)
+  5. accessToken이 유효하면 DB 조회 없이 `new Member(id, username, name)`, 아니면 `findByApiKey` (없으면 `401-3`)
+  6. accessToken을 보냈는데 무효였다면 새 토큰을 쿠키와 `Authorization` 응답 헤더로 재발급
+- **필터 예외는 직접 응답**: 필터는 `DispatcherServlet`(컨트롤러) 바깥이라 `GlobalExceptionHandler`가 잡지 못한다. 그래서 `doFilterInternal`에서 `ServiceException`을 잡아 상태 코드와 JSON 본문을 직접 써 준다.
+  - 그래서 잘못된 apiKey 테스트는 컨트롤러까지 가지 않으므로 `handler()` 검증을 빼고 `401-3` 응답만 확인한다. (112강)
+- **Rq 메서드 공개 (108, 111강)**: 필터가 헤더·쿠키를 다루도록 `getHeader`, `setHeader`, `getCookieValue`를 `public`으로 바꿨다. `setHeader`는 빈 값이면 응답 헤더를 빈 문자열로 덮어쓴다.
+- **순환 참조 해결 (108-2강)**: `SecurityConfig` → 필터 → `MemberService` → `PasswordEncoder`(SecurityConfig 안의 빈)로 의존이 한 바퀴 돈다. 그래서 `PasswordEncoder` 빈을 `AppConfig`로 옮겼다.
+- **아직 남은 일**: 필터가 찾은 회원을 아직 어디에도 저장하지 않아서, 컨트롤러는 여전히 `rq.getActor()`로 한 번 더 인증한다. 다음 단계에서 이 결과를 시큐리티(`SecurityContext`)에 넣어 `Rq`가 꺼내 쓰게 될 예정이다.
 
 ## 실행
 
