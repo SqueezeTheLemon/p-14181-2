@@ -77,18 +77,18 @@ public class Rq {
         return member;
     }
 
-    private String getHeader(String name, String defaultValue) {
+    public String getHeader(String name, String defaultValue) {
         return Optional
                 .ofNullable(req.getHeader(name))
                 .filter(headerValue -> !headerValue.isBlank())
                 .orElse(defaultValue);
     }
 
-    private void setHeader(String name, String value) {
+    public void setHeader(String name, String value) {
         if (value == null) value = "";
 
         if (value.isBlank()) {
-            req.removeAttribute(name);
+            resp.setHeader(name, "");
         } else {
             resp.setHeader(name, value);
         }
