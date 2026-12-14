@@ -1,7 +1,7 @@
 # p-14181-2 : 스프링부트, 인증, 인가
 
 게시글/댓글 REST API(기반 프로젝트 `p-14172-2` 068)에 **인증·인가**를 붙여 나가는 프로젝트입니다.
-현재 **89강까지** 진행한 상태입니다.
+현재 **94강까지** 진행한 상태입니다.
 
 - Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc) / jjwt 0.13.0
 
@@ -25,13 +25,20 @@
 `ApiV1MemberController.login` → `MemberService.findByUsername` (없으면 `401-1`) → 비밀번호 비교 (다르면 `401-2`) → `MemberService.genAccessToken`으로 **accessToken(JWT) 발급** → `apiKey`, `accessToken` **쿠키 발급** → `200-1` + `MemberDto` + **apiKey** + **accessToken**
 
 ### 3. 내 정보 조회 `GET /api/v1/members/me`
-`ApiV1MemberController.me` → `rq.getActor()` (헤더 또는 쿠키로 인증, 실패하면 `401-x`) → `MemberService.findById(actor.getId())`로 **DB에서 다시 조회** → `200-1` + `MemberDto`
+`ApiV1MemberController.me` → `rq.getActor()` (헤더 또는 쿠키로 인증, 실패하면 `401-x`) → `MemberService.findById(actor.getId())`로 **DB에서 다시 조회** → `MemberWithUsernameDto` (RsData로 감싸지 않음)
 - 토큰으로 만든 actor에는 `id`, `username`, `name`만 있고 생성일·수정일이 없으므로, 전체 정보가 필요한 곳에서는 DB에서 다시 읽는다.
+- 본인 정보이므로 로그인 아이디(`username`)까지 보여준다.
 
 ### 4. 로그아웃 `DELETE /api/v1/members/logout`
 `ApiV1MemberController.logout` → `rq.deleteCookie("apiKey")`, `rq.deleteCookie("accessToken")` (빈 값 + `maxAge 0` 쿠키를 내려 브라우저가 지우게 함) → `200-1` "로그아웃 되었습니다."
 
-### 5. 글·댓글 수정·삭제
+### 5. 관리자 API `/api/v1/adm/**`
+- `GET /api/v1/adm/members` → 회원 전체 `List<MemberWithUsernameDto>`
+- `GET /api/v1/adm/members/{id}` → 회원 단건 `MemberWithUsernameDto`
+- `GET /api/v1/adm/posts/count` → `{ "all": 전체 글 수 }`
+- 공통: `rq.getActor()` (로그인 안 했으면 `401-x`) → `actor.isAdmin()`이 아니면 `403-1` "권한이 없습니다."
+
+### 6. 글·댓글 수정·삭제
 - 글: `PUT|DELETE /api/v1/posts/{id}`
 - 댓글: `PUT|DELETE /api/v1/posts/{postId}/comments/{id}`
 
@@ -109,7 +116,7 @@ sequenceDiagram
 - **로그인**: `username`, `password`를 받아 확인한다.
   - 아이디가 없으면 `401-1`, 비밀번호가 틀리면 `401-2`
   - 성공하면 회원 정보와 함께 **apiKey와 accessToken을 돌려주고, 같은 값을 쿠키로도 내려준다.** (10번, 12번 참고)
-- **내 정보**: `GET /api/v1/members/me`로 요청자(헤더 또는 쿠키의 인증정보)의 회원 정보를 돌려준다.
+- **내 정보**: `GET /api/v1/members/me`로 요청자(헤더 또는 쿠키의 인증정보)의 회원 정보를 `MemberWithUsernameDto`로 돌려준다. (14번 참고)
 
 ### 7. 인가(권한 체크): 내 글·댓글만 수정·삭제
 - **인증**은 "요청한 사람이 누구인가"를, **인가**는 "그 사람이 이 일을 해도 되는가"를 확인하는 것이다.
@@ -190,6 +197,23 @@ sequenceDiagram
   - 브라우저는 `accessToken` 쿠키가 자동으로 바뀌고, 앱은 응답의 `Authorization` 헤더에서 새 토큰을 꺼내 쓰면 된다.
   - 테스트 `t7`(회원 컨트롤러): 틀린 accessToken + 올바른 apiKey로 `/me`를 요청하면 새 토큰이 쿠키와 헤더에 같은 값으로 온다.
 - **만료 실습 (89강)**: 만료시간을 잠깐 10초로 줄여 재발급을 눈으로 확인한 뒤 다시 20분으로 되돌렸다.
+
+### 14. 관리자 기능 (90~94강)
+- **보는 사람에 따라 DTO 나누기 (90~91강)**
+  - `MemberDto`에는 로그인 아이디(`username`)가 없다. 남의 글 작성자 정보에 아이디까지 보이면 안 되기 때문이다. → **최소 공개 원칙**
+  - 관리자와 본인에게는 아이디가 필요하므로 `MemberWithUsernameDto`(`id`, 생성/수정일, `username`, `name`)를 따로 만들었다.
+  - `/me`도 이 DTO를 돌려주도록 바꿨다. (91강은 테스트를 먼저 바꾸고, 91-2강에서 컨트롤러를 맞췄다.)
+  - 조회 API는 `RsData`로 감싸지 않고 DTO를 그대로 응답한다.
+- **관리자용 컨트롤러 분리**: 일반 API와 URL을 나눠 `/api/v1/adm/...` 아래에 둔다. → 관리자 경로만 따로 다루기 쉽다.
+  - `ApiV1AdmMemberController`: 회원 다건(`MemberService.findAll`)과 단건 조회
+  - `ApiV1AdmPostController`: 글 개수(`PostService.count`), 응답은 `AdmPostCountResBody(long all)`
+- **관리자 인가 (92~93강)**
+  - `Member.isAdmin()` → username이 `system` 또는 `admin`이면 관리자 (임시 방식, 나중에는 권한 필드로 바꾸는 게 보통)
+  - 관리자 API는 모두 `getActor()` 후 `isAdmin()`이 아니면 `403-1`
+  - `isAdmin()`은 username만 보므로, 토큰으로 만든 가벼운 회원 객체로도 판단할 수 있다.
+- 테스트
+  - `ApiV1AdmMemberControllerTest`: admin이면 다건(`t1`)·단건(`t2`) 조회 성공, user1이면 `403-1`(`t3`, `t4`)
+  - `ApiV1AdmPostControllerTest`: admin으로 `count` 조회(`t1`)
 
 ## 실행
 
