@@ -1,7 +1,7 @@
 # p-14181-2 : 스프링부트, 인증, 인가
 
 게시글/댓글 REST API(기반 프로젝트 `p-14172-2` 068)에 **인증·인가**를 붙여 나가는 프로젝트입니다.
-현재 **75강까지** 진행한 상태입니다.
+현재 **89강까지** 진행한 상태입니다.
 
 - Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc) / jjwt 0.13.0
 
@@ -15,6 +15,8 @@
   - `Authorization: Bearer {apiKey} {accessToken}` 헤더 (우선, accessToken은 생략 가능)
   - 헤더가 없으면 로그인 때 받은 `apiKey`, `accessToken` **쿠키**
 - 서버는 **accessToken(JWT)을 먼저** 확인하고, 없거나 만료·위조됐으면 **apiKey로 대체** 인증한다.
+  - accessToken이 유효하면 **DB 조회 없이** 토큰 내용만으로 요청자를 만든다.
+  - accessToken을 보냈는데 무효였다면, apiKey로 찾은 회원에게 **새 accessToken을 재발급**해 `accessToken` 쿠키와 `Authorization` 응답 헤더로 돌려준다.
 
 ### 1. 회원가입 `POST /api/v1/members`
 `ApiV1MemberController.join` → `MemberService.join` (중복 아이디면 `409-1`) → `MemberRepository.save` → `201-1` + `MemberDto`
@@ -23,7 +25,8 @@
 `ApiV1MemberController.login` → `MemberService.findByUsername` (없으면 `401-1`) → 비밀번호 비교 (다르면 `401-2`) → `MemberService.genAccessToken`으로 **accessToken(JWT) 발급** → `apiKey`, `accessToken` **쿠키 발급** → `200-1` + `MemberDto` + **apiKey** + **accessToken**
 
 ### 3. 내 정보 조회 `GET /api/v1/members/me`
-`ApiV1MemberController.me` → `rq.getActor()` (헤더 또는 쿠키로 인증, 실패하면 `401-x`) → `200-1` + `MemberDto`
+`ApiV1MemberController.me` → `rq.getActor()` (헤더 또는 쿠키로 인증, 실패하면 `401-x`) → `MemberService.findById(actor.getId())`로 **DB에서 다시 조회** → `200-1` + `MemberDto`
+- 토큰으로 만든 actor에는 `id`, `username`, `name`만 있고 생성일·수정일이 없으므로, 전체 정보가 필요한 곳에서는 DB에서 다시 읽는다.
 
 ### 4. 로그아웃 `DELETE /api/v1/members/logout`
 `ApiV1MemberController.logout` → `rq.deleteCookie("apiKey")`, `rq.deleteCookie("accessToken")` (빈 값 + `maxAge 0` 쿠키를 내려 브라우저가 지우게 함) → `200-1` "로그아웃 되었습니다."
@@ -45,11 +48,17 @@ sequenceDiagram
     C->>Ctrl: 요청 + Authorization: Bearer {apiKey} {accessToken} 또는 쿠키
     Ctrl->>Rq: getActor()
     alt accessToken 검증 성공
-        Rq->>MS: payload(accessToken) → findById(id)
+        Rq->>MS: payload(accessToken)
+        MS-->>Rq: {id, username, name}
+        Note over Rq: new Member(id, username, name) (DB 조회 없음)
     else accessToken 없음·만료·위조
         Rq->>MS: findByApiKey(apiKey)
+        MS-->>Rq: Member
+        opt accessToken을 보냈는데 무효였다면
+            Rq->>MS: genAccessToken(member)
+            Note over Rq: 새 토큰을 accessToken 쿠키 + Authorization 응답 헤더로
+        end
     end
-    MS-->>Rq: Member
     Rq-->>Ctrl: actor
     Ctrl->>PS: findById (댓글은 findCommentById까지)
     PS-->>Ctrl: Post / PostComment
@@ -116,9 +125,9 @@ sequenceDiagram
   1. `Authorization` 헤더가 있으면 → `Bearer `로 시작하지 않을 때 `401-2`, 맞으면 `split(" ", 3)`으로 나눠 두 번째 칸은 apiKey, 세 번째 칸(있으면)은 accessToken으로 쓴다.
   2. 헤더가 없으면 → `apiKey`, `accessToken` 쿠키 값을 쓴다.
   3. apiKey가 비어 있으면 → `401-1` "로그인 후 이용해주세요."
-  4. accessToken이 있고 검증에 성공하면 → payload의 `id`로 회원을 찾는다.
+  4. accessToken이 있고 검증에 성공하면 → payload의 `id`, `username`, `name`으로 `new Member(id, username, name)`을 만든다. **DB 조회 없음**
   5. accessToken이 없거나 실패하면 → apiKey로 회원을 찾고, 못 찾으면 `401-3`
-- 75강 기준 accessToken 경로도 `findById`로 DB를 조회한다. (임시 코드, 추후 DB 조회 없이 회원 객체를 만들 예정)
+  6. accessToken을 **보냈는데 무효**였다면(만료 등) → 새 accessToken을 발급해 `accessToken` 쿠키와 `Authorization` 응답 헤더에 담는다.
 - 지금은 회원·글·댓글 컨트롤러 모두 `rq.getActor()` 한 줄로 요청자를 구한다.
 - 빈 스코프
   - 처음에는 `@RequestScope`(요청마다 새 객체)로 만들었다.
@@ -167,6 +176,20 @@ sequenceDiagram
 - **사용 (75강)**: `Rq.getActor()`가 accessToken을 먼저 쓰고, 실패하면 apiKey로 대체한다. (8번 참고)
   - accessToken은 짧게(20분) 살아서 탈취돼도 피해가 적다. 만료되면 apiKey가 **예비 인증 수단** 역할을 한다.
 - 테스트: `AuthTokenServiceTest`에서 jjwt 직접 사용(`t2`) → `Ut.jwt`(`t3`) → `AuthTokenService`(`t4`) 순서로 검증한다.
+
+### 13. DB 조회 없는 인증과 토큰 재발급 (76~89강)
+- **토큰만 믿는 인증 확인 (81강)**: 글 쓰기 테스트 `t14`(헤더), `t15`(쿠키)는 **apiKey가 틀려도 accessToken이 유효하면 성공**하는지 확인한다.
+- **토큰으로 회원 객체 만들기 (84~86강)**
+  - `Member(int id, String username, String name)` 생성자를 추가했다. DB에서 읽지 않은, 요청 처리용 "가벼운" 회원 객체다.
+  - id를 넣으려고 `BaseEntity`의 `id`에 `@Setter(PROTECTED)`를 붙였다. → 자식 엔티티만 바꿀 수 있고 외부에서는 못 바꾼다.
+  - 글·댓글 응답에 작성자 이름(`authorName`)이 필요하므로 토큰 payload에 **`name`도 추가**했다. (`id`, `username`, `name`)
+  - 그래서 `Rq`는 토큰이 유효하면 `findById` 없이 바로 회원 객체를 만든다.
+- **내 정보는 DB에서 다시 조회 (87강)**: 토큰으로 만든 회원에는 생성일·수정일이 없으므로 `me()`는 `findById`로 전체 정보를 읽는다.
+- **accessToken 자동 재발급 (88강)**
+  - accessToken이 만료되면 매번 apiKey로 DB를 조회하게 된다. 그래서 **apiKey로 찾은 회원에게 새 토큰을 발급**해 돌려준다.
+  - 브라우저는 `accessToken` 쿠키가 자동으로 바뀌고, 앱은 응답의 `Authorization` 헤더에서 새 토큰을 꺼내 쓰면 된다.
+  - 테스트 `t7`(회원 컨트롤러): 틀린 accessToken + 올바른 apiKey로 `/me`를 요청하면 새 토큰이 쿠키와 헤더에 같은 값으로 온다.
+- **만료 실습 (89강)**: 만료시간을 잠깐 10초로 줄여 재발급을 눈으로 확인한 뒤 다시 20분으로 되돌렸다.
 
 ## 실행
 
