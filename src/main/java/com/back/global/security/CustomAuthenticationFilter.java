@@ -122,6 +122,8 @@ public class CustomAuthenticationFilter extends OncePerRequestFilter {
             rq.setHeader("Authorization", actorAccessToken);
         }
 
+        rq.setActor(member);
+
         // 권한 목록 제작
         Collection<? extends GrantedAuthority> authorities = member.isAdmin() ? List.of(new SimpleGrantedAuthority("ROLE_ADMIN")) : List.of();
 
