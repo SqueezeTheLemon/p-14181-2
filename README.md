@@ -1,7 +1,7 @@
 # p-14181-2 : 스프링부트, 인증, 인가
 
 게시글/댓글 REST API(기반 프로젝트 `p-14172-2` 068)에 **인증·인가**를 붙여 나가는 프로젝트입니다.
-현재 **120강까지** 진행한 상태입니다.
+현재 **122강까지** 진행한 상태입니다.
 
 - Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc) / jjwt 0.13.0 / Spring Security
 
@@ -51,27 +51,35 @@
 ```mermaid
 sequenceDiagram
     participant C as Client
-    participant Ctrl as 글/댓글 컨트롤러
-    participant Rq as Rq
+    participant F as CustomAuthenticationFilter
     participant MS as MemberService
+    participant Rq as Rq (요청 스코프)
+    participant SC as SecurityConfig 인가
+    participant Ctrl as 글/댓글 컨트롤러
     participant PS as PostService
     participant E as Post / PostComment
     participant EH as GlobalExceptionHandler
 
-    C->>Ctrl: 요청 + Authorization: Bearer {apiKey} {accessToken} 또는 쿠키
-    Ctrl->>Rq: getActor()
+    C->>F: 요청 + Authorization: Bearer {apiKey} {accessToken} 또는 쿠키
     alt accessToken 검증 성공
-        Rq->>MS: payload(accessToken)
-        MS-->>Rq: {id, username, name}
-        Note over Rq: new Member(id, username, name) (DB 조회 없음)
+        F->>MS: payload(accessToken)
+        MS-->>F: {id, username, name}
+        Note over F: new Member(id, username, name) (DB 조회 없음)
     else accessToken 없음·만료·위조
-        Rq->>MS: findByApiKey(apiKey)
-        MS-->>Rq: Member
+        F->>MS: findByApiKey(apiKey)
+        MS-->>F: Member
         opt accessToken을 보냈는데 무효였다면
-            Rq->>MS: genAccessToken(member)
-            Note over Rq: 새 토큰을 accessToken 쿠키 + Authorization 응답 헤더로
+            F->>MS: genAccessToken(member)
+            Note over F: 새 토큰을 accessToken 쿠키 + Authorization 응답 헤더로
         end
     end
+    F->>Rq: setActor(member)
+    Note over F: SecurityUser(권한: 관리자면 ROLE_ADMIN) → SecurityContext 저장
+    Note over F,C: 필터 예외는 필터가 직접 JSON 응답 (Bearer 아님 401-2 / 키 없음 401-3)
+    F->>SC: 다음 단계로
+    Note over SC,C: 로그인 필요인데 인증 없음 401-1 / 권한 없음 403-1 (시큐리티가 직접 JSON 응답)
+    SC->>Ctrl: 통과
+    Ctrl->>Rq: getActor() (저장된 값만 꺼냄, 인증 재실행 없음)
     Rq-->>Ctrl: actor
     Ctrl->>PS: findById (댓글은 findCommentById까지)
     PS-->>Ctrl: Post / PostComment
@@ -79,12 +87,12 @@ sequenceDiagram
     Ctrl->>PS: modify / delete
     Ctrl-->>C: 200-1 RsData
 
-    Note over Rq,EH: 헤더·쿠키 둘 다 없음 401-1 / Bearer 아님 401-2 / 키 없음 401-3
     Note over E,EH: 수정 권한 없음 403-1 / 삭제 권한 없음 403-2
     EH-->>C: 실패 시 RsData(resultCode, msg)
 ```
 
 - 글·댓글 **작성**도 같은 방식으로 `rq.getActor()`로 작성자를 구한다. (권한 체크만 없음)
+- 인증은 **필터에서 딱 한 번**만 한다. 컨트롤러의 `rq.getActor()`는 필터가 넣어둔 회원을 꺼내기만 한다. (19번 참고)
 
 ## 구현 순서와 핵심 로직
 
@@ -134,6 +142,8 @@ sequenceDiagram
 - 작성자 비교에는 `equals()`를 쓴다. `BaseEntity.equals()`는 **id가 같으면 같은 엔티티**로 판단하도록 바꿨다.
 
 ### 8. Rq: 컨트롤러의 중복 인증 코드 모으기
+> 107강부터 아래 인증 로직은 `CustomAuthenticationFilter`로 옮겨졌고, 122강부터 `Rq`는 회원을 **보관만** 한다. (16, 19번 참고) 아래는 그 당시 `getActor()`의 흐름이다.
+
 - 컨트롤러마다 "헤더에서 apiKey를 꺼내 회원 찾기" 코드가 반복돼서, 이걸 `Rq` 클래스로 옮겼다.
 - `rq.getActor()` 로직
   1. `Authorization` 헤더가 있으면 → `Bearer `로 시작하지 않을 때 `401-2`, 맞으면 `split(" ", 3)`으로 나눠 두 번째 칸은 apiKey, 세 번째 칸(있으면)은 accessToken으로 쓴다.
@@ -145,7 +155,8 @@ sequenceDiagram
 - 지금은 회원·글·댓글 컨트롤러 모두 `rq.getActor()` 한 줄로 요청자를 구한다.
 - 빈 스코프
   - 처음에는 `@RequestScope`(요청마다 새 객체)로 만들었다.
-  - 지금은 **싱글톤**(객체 1개)이다. `Rq`가 주입받는 `HttpServletRequest`는 스프링이 **프록시**로 넣어주기 때문에, 싱글톤이어도 매번 "현재 요청"을 가리킨다.
+  - 40강에서 **싱글톤**(객체 1개)으로 바꿨다. `Rq`가 주입받는 `HttpServletRequest`는 스프링이 **프록시**로 넣어주기 때문에, 싱글톤이어도 매번 "현재 요청"을 가리킨다. (그때는 `Rq`가 필드에 상태를 저장하지 않았다)
+  - 122강에서 `actor` 필드를 갖게 되면서 다시 `@RequestScope`가 됐다. (19번 참고)
 
 ### 9. 오류 응답 통일
 - `ServiceException(resultCode, msg)`을 도입해서, 어디서 예외가 나도 같은 형식으로 응답한다.
@@ -261,7 +272,7 @@ sequenceDiagram
   3. `SecurityContextHolder.getContext().setAuthentication(authentication)`
   - 공개 경로나 인증 정보 없는 요청은 앞에서 return 하므로 보관함이 비어 있다.
 - **`SecurityUser` (115강)**: 기본 `User`를 상속해 `id`, `name` 필드를 더했다. 보관함에서 꺼냈을 때 DB 조회 없이 id·이름을 쓸 수 있게 하려는 것. 생성자는 `super(username, "", authorities)`로 비밀번호를 비워 둔다.
-- **아직 남은 일**: 컨트롤러는 여전히 `rq.getActor()`로 한 번 더 인증한다. 다음 단계에서 `Rq`가 보관함의 `SecurityUser`를 꺼내 쓰게 될 예정이다.
+- 이 시점까지는 컨트롤러가 `rq.getActor()`로 한 번 더 인증했다. 122강에서 해결 (19번 참고)
 
 ### 18. 인가를 시큐리티로 옮기기 (118~120강)
 - **문제**: 관리자 컨트롤러마다 `rq.getActor()` → `isAdmin()` → `403-1` 코드가 반복됐다. 어떤 URL이 로그인이 필요한지도 코드 곳곳에 흩어져 있었다.
@@ -278,6 +289,16 @@ sequenceDiagram
 - **컨트롤러 정리 (119-4강)**: `ApiV1AdmMemberController`, `ApiV1AdmPostController`에서 `Rq`와 수동 권한 체크를 지웠다.
 - **테스트 (119-2, 120-2강)**: 권한 없음(관리자 API)·로그인 안 함(글 쓰기) 요청은 컨트롤러까지 가지 않으므로 `handler()` 검증을 뺐다.
 
+### 19. Rq는 보관만: 이중 인증 없애기 (121~122강)
+- **문제**: 필터가 이미 회원을 찾았는데, 컨트롤러의 `rq.getActor()`가 헤더 파싱·토큰 검증·DB 조회를 **처음부터 다시** 했다. 같은 인증 로직이 필터와 `Rq` 두 군데에 있었다.
+- **121강 (실습)**: `SecurityConfig`에서 글 단건 조회(`GET /api/*/posts/{id:\d+}`) 공개 규칙을 빼 보고(비로그인 → `401-1`) 다시 넣는다. 최종 코드 변화는 없다.
+- **`Rq` (122강)**
+  - `getActor()`의 인증 로직을 모두 지우고 `actor` 필드 + getter/setter만 남겼다. 컨트롤러 쪽 `rq.getActor()` 호출은 그대로다.
+  - `MemberService`, `ServiceException` 의존이 사라졌다.
+  - **`@RequestScope`를 다시 붙였다.** 이제 `Rq`가 필드(`actor`)에 상태를 저장하므로, 싱글톤이면 동시에 들어온 요청들이 같은 `actor`를 덮어쓰게 된다. 요청마다 새 `Rq`가 있어야 안전하다.
+- **`CustomAuthenticationFilter` (122강)**: 회원을 확정한 뒤(재발급 처리 다음) `rq.setActor(member)`로 넘겨 준다.
+- 결과: 인증은 **필터에서 한 번만**, 컨트롤러는 꺼내 쓰기만 한다. 테스트 변화는 없다.
+
 ## 실행
 
 ```bash
@@ -287,3 +308,19 @@ sequenceDiagram
 - Swagger: http://localhost:8080/swagger-ui/index.html
 - H2 콘솔: http://localhost:8080/h2-console (JDBC URL `jdbc:h2:./db_dev`, 사용자 `sa`)
 - 104강 이전에 만든 `db_dev`에는 암호화되지 않은 비밀번호가 남아 있어 로그인이 실패한다. 서버를 끄고 `db_dev.mv.db`를 지운 뒤 다시 실행하면 샘플 회원이 새로 만들어진다.
+
+## /lec 스킬로 공부하는 법
+이 README와 커밋은 Claude Code의 개인 스킬 `/lec`(`~/.claude/skills/lec`)로 관리한다. **코드는 내가 직접 구현하고**, 스킬은 설명·리뷰·기록만 맡는다.
+
+1. **예습**: 구현 전에 `/lec`(다음 1~3강) 또는 `/lec 125`(125강까지)를 실행한다.
+   - 강사 레포(`jhs512/p-14181-2`)의 강의 태그를 읽어 "무엇을 하려는지 / 어떤 파일에서 어떻게 구현하는지"를 강의처럼 설명하고, 파일별 과제 목록을 준다.
+2. **직접 구현**: 과제대로 코드를 작성한다.
+3. **리뷰·기록**: 다시 `/lec 125`를 실행한다.
+   - 강사 코드와 비교해 **동작이 다른 곳만** 위치와 이유로 짚는다. (스타일 차이는 넘어감, 고친 코드는 주지 않음)
+   - 전체 테스트를 돌린다.
+   - 문제가 없으면 내 코드를 **수정 없이** 기능 단위로 커밋하고, README를 업데이트해 따로 커밋한다.
+   - 문제가 있으면 커밋하지 않고 멈춘다.
+4. **push**: 기본은 하지 않는다. `/lec 125 push`처럼 `push`를 붙였을 때만 한다.
+
+- 스킬은 **코드 파일을 절대 수정하지 않는다.** (README와 git 작업만)
+- 직접 고치기 어려우면 `/edy`(범위를 정해 수정 허용), 정답이 궁금하면 `/ans`(정답만 공개)를 쓴다.
