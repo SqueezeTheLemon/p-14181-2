@@ -1,7 +1,7 @@
 # p-14181-2 : 스프링부트, 인증, 인가
 
 게시글/댓글 REST API(기반 프로젝트 `p-14172-2` 068)에 **인증·인가**를 붙여 나가는 프로젝트입니다.
-현재 **112강까지** 진행한 상태입니다.
+현재 **115강까지** 진행한 상태입니다.
 
 - Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc) / jjwt 0.13.0 / Spring Security
 
@@ -246,7 +246,17 @@ sequenceDiagram
   - 그래서 잘못된 apiKey 테스트는 컨트롤러까지 가지 않으므로 `handler()` 검증을 빼고 `401-3` 응답만 확인한다. (112강)
 - **Rq 메서드 공개 (108, 111강)**: 필터가 헤더·쿠키를 다루도록 `getHeader`, `setHeader`, `getCookieValue`를 `public`으로 바꿨다. `setHeader`는 빈 값이면 응답 헤더를 빈 문자열로 덮어쓴다.
 - **순환 참조 해결 (108-2강)**: `SecurityConfig` → 필터 → `MemberService` → `PasswordEncoder`(SecurityConfig 안의 빈)로 의존이 한 바퀴 돈다. 그래서 `PasswordEncoder` 빈을 `AppConfig`로 옮겼다.
-- **아직 남은 일**: 필터가 찾은 회원을 아직 어디에도 저장하지 않아서, 컨트롤러는 여전히 `rq.getActor()`로 한 번 더 인증한다. 다음 단계에서 이 결과를 시큐리티(`SecurityContext`)에 넣어 `Rq`가 꺼내 쓰게 될 예정이다.
+
+### 17. 인증 결과를 SecurityContext에 저장 (114~115강)
+- **문제**: 필터가 회원을 찾고도 어디에도 저장하지 않아, 컨트롤러가 `rq.getActor()`로 인증을 한 번 더 했다.
+- **`SecurityContextHolder`**: 요청(스레드)마다 하나씩 있는 "로그인 정보 보관함". 구조는 `SecurityContext` → `Authentication` → principal(`UserDetails`). 보관함에 `Authentication`이 있으면 시큐리티는 그 요청을 **인증된 요청**으로 본다.
+- **필터 끝에서 저장 (114강)**: `work()`의 `filterChain.doFilter()` 직전에
+  1. `UserDetails` 생성 (비밀번호는 `""` — 이미 apiKey/토큰으로 인증했으므로, 권한은 아직 `List.of()`)
+  2. `new UsernamePasswordAuthenticationToken(user, password, authorities)` — 권한을 받는 생성자라 **인증 완료** 상태로 만들어진다.
+  3. `SecurityContextHolder.getContext().setAuthentication(authentication)`
+  - 공개 경로나 인증 정보 없는 요청은 앞에서 return 하므로 보관함이 비어 있다.
+- **`SecurityUser` (115강)**: 기본 `User`를 상속해 `id`, `name` 필드를 더했다. 보관함에서 꺼냈을 때 DB 조회 없이 id·이름을 쓸 수 있게 하려는 것. 생성자는 `super(username, "", authorities)`로 비밀번호를 비워 둔다.
+- **아직 남은 일**: 컨트롤러는 여전히 `rq.getActor()`로 한 번 더 인증한다. 다음 단계에서 `Rq`가 보관함의 `SecurityUser`를 꺼내 쓰게 될 예정이다.
 
 ## 실행
 
