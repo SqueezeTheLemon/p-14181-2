@@ -12,12 +12,15 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -35,7 +38,7 @@ public class CustomAuthenticationFilter extends OncePerRequestFilter {
             work(request, response, filterChain);
         } catch (ServiceException e) {
             RsData<Void> rsData = e.getRsData();
-            response.setContentType("application/json");
+            response.setContentType("application/json;charset=UTF-8");
             response.setStatus(rsData.statusCode());
             response.getWriter().write("""
                     {
@@ -65,6 +68,8 @@ public class CustomAuthenticationFilter extends OncePerRequestFilter {
         String headerAuthorization = rq.getHeader("Authorization", "");
 
         if (!headerAuthorization.isBlank()) {
+            if (headerAuthorization.equals("Bearer")) headerAuthorization += " ";
+
             if (!headerAuthorization.startsWith("Bearer "))
                 throw new ServiceException("401-2", "Authorization 헤더가 Bearer 형식이 아닙니다.");
 
@@ -117,8 +122,11 @@ public class CustomAuthenticationFilter extends OncePerRequestFilter {
             rq.setHeader("Authorization", actorAccessToken);
         }
 
-        // 시큐리티가 이해하는 사용자 객체 제작 - 권한 목록은 우선 빈칸
-        UserDetails user = new SecurityUser(member.getId(), member.getUsername(), member.getName(), List.of());
+        // 권한 목록 제작
+        Collection<? extends GrantedAuthority> authorities = member.isAdmin() ? List.of(new SimpleGrantedAuthority("ROLE_ADMIN")) : List.of();
+
+        // 시큐리티가 이해하는 사용자 객체 제작 : 위에서 권한 목록 제작하여 넣기 (나는 관리자야 라는 권한 정보 주입)
+        UserDetails user = new SecurityUser(member.getId(), member.getUsername(), member.getName(), authorities);
 
         // 인증 완료 표시를 만듦 -
         Authentication authentication = new UsernamePasswordAuthenticationToken(user, user.getPassword(), user.getAuthorities());
