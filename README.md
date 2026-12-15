@@ -1,7 +1,7 @@
 # p-14181-2 : 스프링부트, 인증, 인가
 
 게시글/댓글 REST API(기반 프로젝트 `p-14172-2` 068)에 **인증·인가**를 붙여 나가는 프로젝트입니다.
-현재 **115강까지** 진행한 상태입니다.
+현재 **120강까지** 진행한 상태입니다.
 
 - Java 25 / Spring Boot 4.2.0 / Spring Data JPA / H2 / Lombok / Swagger(springdoc) / jjwt 0.13.0 / Spring Security
 
@@ -11,6 +11,11 @@
 - 모든 응답은 `RsData { resultCode, msg, data }` 형식이다.
 - 어디서든 `ServiceException`이 나면 `GlobalExceptionHandler`가 받아서 `RsData`로 바꿔 응답한다.
   - 단, 컨트롤러보다 앞에서 도는 `CustomAuthenticationFilter`의 예외는 필터가 직접 JSON(`resultCode`, `msg`)으로 응답한다. (16번 참고)
+- **URL별 접근 규칙은 `SecurityConfig`가 정한다.** (18번 참고)
+  - 공개: 글·댓글 조회(GET), 로그인·로그아웃, 회원가입(POST `/api/*/members`)
+  - `/api/*/adm/**`: `ROLE_ADMIN`만
+  - 그 밖의 `/api/*/**`: 로그인 필요 / API가 아닌 경로는 전부 허용
+  - 로그인 안 함 → `401-1` "로그인 후 이용해주세요.", 권한 없음 → `403-1` "권한이 없습니다." (시큐리티가 직접 JSON 응답)
 - `resultCode`의 앞 3자리(`200`, `401`, `403` …)가 그대로 HTTP 상태 코드가 된다.
 - 로그인이 필요한 API는 인증정보를 둘 중 하나로 보내면 된다.
   - `Authorization: Bearer {apiKey} {accessToken}` 헤더 (우선, accessToken은 생략 가능)
@@ -37,7 +42,7 @@
 - `GET /api/v1/adm/members` → 회원 전체 `List<MemberWithUsernameDto>`
 - `GET /api/v1/adm/members/{id}` → 회원 단건 `MemberWithUsernameDto`
 - `GET /api/v1/adm/posts/count` → `{ "all": 전체 글 수 }`
-- 공통: `rq.getActor()` (로그인 안 했으면 `401-x`) → `actor.isAdmin()`이 아니면 `403-1` "권한이 없습니다."
+- 공통: 컨트롤러에 들어오기 전에 시큐리티가 막는다. 로그인 안 했으면 `401-1`, `ROLE_ADMIN`이 없으면 `403-1` "권한이 없습니다." (컨트롤러에는 권한 체크 코드가 없다)
 
 ### 6. 글·댓글 수정·삭제
 - 글: `PUT|DELETE /api/v1/posts/{id}`
@@ -257,6 +262,21 @@ sequenceDiagram
   - 공개 경로나 인증 정보 없는 요청은 앞에서 return 하므로 보관함이 비어 있다.
 - **`SecurityUser` (115강)**: 기본 `User`를 상속해 `id`, `name` 필드를 더했다. 보관함에서 꺼냈을 때 DB 조회 없이 id·이름을 쓸 수 있게 하려는 것. 생성자는 `super(username, "", authorities)`로 비밀번호를 비워 둔다.
 - **아직 남은 일**: 컨트롤러는 여전히 `rq.getActor()`로 한 번 더 인증한다. 다음 단계에서 `Rq`가 보관함의 `SecurityUser`를 꺼내 쓰게 될 예정이다.
+
+### 18. 인가를 시큐리티로 옮기기 (118~120강)
+- **문제**: 관리자 컨트롤러마다 `rq.getActor()` → `isAdmin()` → `403-1` 코드가 반복됐다. 어떤 URL이 로그인이 필요한지도 코드 곳곳에 흩어져 있었다.
+- **권한 부여 (118강)** `CustomAuthenticationFilter`: `member.isAdmin()`이면 `SimpleGrantedAuthority("ROLE_ADMIN")`을 `SecurityUser`의 권한 목록에 넣는다.
+- **URL 규칙 (119, 120강)** `SecurityConfig.authorizeHttpRequests`: 위에서부터 **처음 맞는 규칙**이 적용된다.
+  1. GET 글·댓글 목록/단건 → `permitAll()` (`{id:\d+}`처럼 숫자만 받게 제한)
+  2. 로그인·로그아웃, POST 회원가입 → `permitAll()`
+  3. `/api/*/adm/**` → `hasRole("ADMIN")` (`ROLE_` 접두사는 자동으로 붙는다)
+  4. 나머지 `/api/*/**` → `authenticated()`
+  5. 그 외(Swagger, H2 콘솔 등) → `permitAll()`
+- **401/403 응답 (119-3강)** `exceptionHandling`
+  - `authenticationEntryPoint`: 인증 안 된 요청이 막히면 `401` + `{"resultCode":"401-1","msg":"로그인 후 이용해주세요."}`
+  - `accessDeniedHandler`: 인증은 됐지만 권한이 없으면 `403` + `{"resultCode":"403-1","msg":"권한이 없습니다."}`
+- **컨트롤러 정리 (119-4강)**: `ApiV1AdmMemberController`, `ApiV1AdmPostController`에서 `Rq`와 수동 권한 체크를 지웠다.
+- **테스트 (119-2, 120-2강)**: 권한 없음(관리자 API)·로그인 안 함(글 쓰기) 요청은 컨트롤러까지 가지 않으므로 `handler()` 검증을 뺐다.
 
 ## 실행
 
