@@ -12,15 +12,12 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -120,11 +117,8 @@ public class CustomAuthenticationFilter extends OncePerRequestFilter {
             rq.setHeader("Authorization", actorAccessToken);
         }
 
-        // 관리자면 ROLE_ADMIN 권한 부여 - SecurityConfig의 hasRole("ADMIN")이 이 권한을 본다
-        Collection<? extends GrantedAuthority> authorities = member.isAdmin() ? List.of(new SimpleGrantedAuthority("ROLE_ADMIN")) : List.of();
-
-        // 시큐리티가 이해하는 사용자 객체 제작
-        UserDetails user = new SecurityUser(member.getId(), member.getUsername(), member.getName(), authorities);
+        // 시큐리티가 이해하는 사용자 객체 제작 - 권한 목록은 우선 빈칸
+        UserDetails user = new SecurityUser(member.getId(), member.getUsername(), member.getName(), List.of());
 
         // 인증 완료 표시를 만듦 -
         Authentication authentication = new UsernamePasswordAuthenticationToken(user, user.getPassword(), user.getAuthorities());
