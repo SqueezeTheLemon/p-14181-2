@@ -10,6 +10,10 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -113,6 +117,14 @@ public class CustomAuthenticationFilter extends OncePerRequestFilter {
             rq.setHeader("Authorization", actorAccessToken);
         }
 
+        // 시큐리티가 이해하는 사용자 객체 제작 - 권한 목록은 우선 빈칸
+        UserDetails user = new SecurityUser(member.getId(), member.getUsername(), member.getName(), List.of());
+
+        // 인증 완료 표시를 만듦 -
+        Authentication authentication = new UsernamePasswordAuthenticationToken(user, user.getPassword(), user.getAuthorities());
+
+        // 인증 정보 (authentication)을 시큐리티 안에 넣음 - 시큐리티는 보관함에 Authentication이 들어 있으면 이 요청을 "인증된 사용자의 요청" 으로 이해함
+        SecurityContextHolder.getContext().setAuthentication(authentication);
         filterChain.doFilter(request, response);
     }
 }
